@@ -1,0 +1,59 @@
+name: image
+
+# Upstream (vrtmrz/livesync-bridge) publishes no tags, releases or image, so
+# "a new release" is a new commit on its main branch. Poll daily and build
+# each new commit once.
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/fazalaali/livesync-bridge
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: vrtmrz/livesync-bridge
+          ref: main
+      # Tag is the upstream commit time (UTC), e.g. 20261104.063029, so it sorts
+      # and Renovate can track it. sha-<short> is kept for traceability.
+      - id: v
+        run: |
+          echo "sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d.%H%M%S)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: exists
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:sha-${{ steps.v.outputs.sha }}" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Already built ${{ steps.v.outputs.sha }}, skipping."
+          fi
+      - if: steps.exists.outputs.skip != 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ steps.v.outputs.version }}
+            ${{ env.IMAGE }}:sha-${{ steps.v.outputs.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.v.outputs.sha }}
+            org.opencontainers.image.url=https://github.com/vrtmrz/livesync-bridge
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
